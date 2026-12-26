@@ -24,8 +24,8 @@ android {
   namespace = "me.fleey.ppocr"
   defaultConfig {
     applicationId = "me.fleey.ppocr"
-    versionCode = 3
-    versionName = "2.0.1"
+    versionCode = 4
+    versionName = "2.1.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
   androidResources {
