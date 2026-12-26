@@ -14,7 +14,7 @@
 
 # /// script
 # requires-python = ">=3.13,<3.14"
-# dependencies = ["litert-quantizer==0.12.0"]
+# dependencies = ["litert-quantizer==0.13.0"]
 # ///
 """Store supported weights as FP16 and insert DEQUANTIZE before their consumers.
 

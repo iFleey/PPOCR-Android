@@ -14,7 +14,7 @@
 
 # /// script
 # requires-python = ">=3.13,<3.14"
-# dependencies = ["ai-edge-litert==2.4.1", "onnxruntime==1.32.0"]
+# dependencies = ["ai-edge-litert==2.5.0", "onnxruntime==1.32.0"]
 # ///
 """Compare converted LiteRT models with the upstream ONNX model on ONNX Runtime.
 
