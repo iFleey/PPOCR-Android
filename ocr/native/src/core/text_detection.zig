@@ -41,6 +41,7 @@ pub const Workspace = struct {
     offsets: std.ArrayList(u32) = .empty,
     points: std.ArrayList(Point) = .empty,
     hull: std.ArrayList(Point) = .empty,
+    lines: std.ArrayList(Line) = .empty,
 
     pub fn deinit(self: *Workspace, gpa: std.mem.Allocator) void {
         self.runs.deinit(gpa);
@@ -49,6 +50,7 @@ pub const Workspace = struct {
         self.offsets.deinit(gpa);
         self.points.deinit(gpa);
         self.hull.deinit(gpa);
+        self.lines.deinit(gpa);
     }
 };
 
@@ -144,7 +146,7 @@ fn labelRuns(gpa: std.mem.Allocator, ws: *Workspace, prob: []const f32, width: u
             try ws.parent.append(gpa, id);
             while (scan < prev_end and ws.runs.items[scan].x1 + 1 < x0) scan += 1;
             var j = scan;
-            while (j < prev_end and ws.runs.items[j].x0 <= x) : (j += 1) union_(ws.parent.items, id, @intCast(j));
+            while (j < prev_end and ws.runs.items[j].x0 <= x) : (j += 1) _ = union_(ws.parent.items, id, @intCast(j));
         }
         prev_start = start;
         prev_end = ws.runs.items.len;
@@ -163,10 +165,12 @@ fn find(parent: []u32, i: u32) u32 {
     return r;
 }
 
-fn union_(parent: []u32, a: u32, b: u32) void {
+fn union_(parent: []u32, a: u32, b: u32) bool {
     const ra = find(parent, a);
     const rb = find(parent, b);
-    if (ra != rb) parent[@max(ra, rb)] = @min(ra, rb);
+    if (ra == rb) return false;
+    parent[@max(ra, rb)] = @min(ra, rb);
+    return true;
 }
 
 fn boxScore(prob: []const f32, width: u32, height: u32, q: Quad) f32 {
@@ -208,29 +212,125 @@ fn scanline(q: Quad, y: f32) ?[2]f32 {
     return if (lo <= hi) .{ lo, hi } else null;
 }
 
-pub fn mergeAcrossTiles(boxes: *std.ArrayList(Box)) void {
-    var i: usize = 0;
-    while (i < boxes.items.len) : (i += 1) {
-        var j = i + 1;
-        while (j < boxes.items.len) {
-            if (boxes.items[i].tile != boxes.items[j].tile and sameLine(boxes.items[i].quad, boxes.items[j].quad)) {
-                var pts: [8]Point = boxes.items[i].quad ++ boxes.items[j].quad;
-                var hull: [9]Point = undefined;
-                boxes.items[i].quad = geometry.minAreaRect(&pts, &hull).quad;
-                boxes.items[i].score = @max(boxes.items[i].score, boxes.items[j].score);
-                _ = boxes.swapRemove(j);
-                j = i + 1;
-            } else j += 1;
-        }
-    }
-}
+const Line = struct {
+    centre: Point,
+    axis: Point,
+    length: f32,
+    height: f32,
+    next: u32, // Circular list of the original boxes in this line.
+    split: bool = false,
+    covered: bool = false,
 
-fn sameLine(a: Quad, b: Quad) bool {
-    const ba = geometry.quadBounds(a);
-    const bb = geometry.quadBounds(b);
-    if (ba.x1 < bb.x0 or bb.x1 < ba.x0) return false;
-    const overlap = @min(ba.y1, bb.y1) - @max(ba.y0, bb.y0);
-    return overlap >= 0.5 * @min(ba.y1 - ba.y0, bb.y1 - bb.y0);
+    fn init(quad: Quad, index: u32) Line {
+        const line = geometry.orientLine(quad);
+        const q = line.quad;
+        return .{
+            .centre = .{ .x = (q[0].x + q[2].x) / 2, .y = (q[0].y + q[2].y) / 2 },
+            .axis = .{ .x = q[1].x - q[0].x, .y = q[1].y - q[0].y },
+            .length = line.width,
+            .height = line.height,
+            .next = index,
+        };
+    }
+
+    fn join(lines: []Line, parent: []u32, i: usize, j: usize, comptime kind: enum { overlap, continuation }) bool {
+        const line, const part = if (lines[i].length > lines[j].length)
+            .{ &lines[i], &lines[j] }
+        else
+            .{ &lines[j], &lines[i] };
+        const dx = part.centre.x - line.centre.x;
+        const dy = part.centre.y - line.centre.y;
+        const distance_sq = dx * dx + dy * dy;
+        const height = @min(line.height, part.height);
+        const margin = height / 4;
+        const reach = (line.length + part.length) / 2 + (if (kind == .overlap) -margin else margin / 2);
+        if (distance_sq > reach * reach) return false;
+        const offset = @abs(dx * line.axis.y - dy * line.axis.x);
+        if (kind == .overlap) {
+            if (offset > line.length * line.height / 2) return false;
+            // A clipped glyph can look vertical even in a horizontal line.
+            if (part.length <= line.height) {
+                const inset = (line.length - part.length) / 2;
+                if (distance_sq <= inset * inset and offset <= line.length * (line.height - part.height) / 2) {
+                    part.covered = true;
+                    return false;
+                }
+            }
+            if (@abs(dx * part.axis.y - dy * part.axis.x) > part.length * part.height / 2) return false;
+        } else {
+            // Use the longer fragment's tilt to compare top and bottom edges.
+            if (offset > line.length * (height - @abs(line.height - part.height)) / 2) return false;
+        }
+
+        const dot = line.axis.x * part.axis.x + line.axis.y * part.axis.y;
+        if (@abs(dot) <= @cos(std.math.degreesToRadians(20.0)) * line.length * part.length) return false;
+        if (kind == .overlap and distance_sq > margin * margin) {
+            line.split = true;
+            part.split = true;
+        }
+        if (!union_(parent, @intCast(i), @intCast(j))) return false;
+        std.mem.swap(u32, &lines[i].next, &lines[j].next);
+        return true;
+    }
+};
+
+/// Input boxes are contiguous per tile. Fit each line once, after grouping.
+pub fn mergeAcrossTiles(gpa: std.mem.Allocator, ws: *Workspace, boxes: *std.ArrayList(Box)) !void {
+    const items = boxes.items;
+    try ws.lines.resize(gpa, items.len);
+    try ws.parent.resize(gpa, items.len);
+    const lines = ws.lines.items;
+    const parent = ws.parent.items;
+    for (items, 0..) |box, i| {
+        lines[i] = Line.init(box.quad, @intCast(i));
+        parent[i] = @intCast(i);
+    }
+
+    var start: usize = 0;
+    while (start < items.len) {
+        var end = start + 1;
+        while (end < items.len and items[end].tile == items[start].tile) end += 1;
+        const tile = lines[start..end];
+        for (start..end) |i| {
+            for (end..items.len) |j| _ = Line.join(lines, parent, i, j, .overlap);
+        }
+
+        // Only a split across tiles justifies joining neighbours in the same tile.
+        const queue = &ws.component;
+        queue.clearRetainingCapacity();
+        for (tile, start..) |a, i| if (a.split) try queue.append(gpa, @intCast(i));
+        var cursor: usize = 0;
+        while (cursor < queue.items.len) : (cursor += 1) {
+            const i = queue.items[cursor];
+            for (tile, start..) |b, j| {
+                if (b.next != j or b.covered) continue;
+                if (Line.join(lines, parent, i, j, .continuation)) try queue.append(gpa, @intCast(j));
+            }
+        }
+        start = end;
+    }
+
+    // The root has the smallest index, so writes stay behind unread boxes.
+    var kept: usize = 0;
+    for (items, 0..) |box, i| {
+        if (parent[i] != i) continue;
+        var merged = box;
+        if (lines[i].next != i) {
+            ws.points.clearRetainingCapacity();
+            var j = i;
+            while (true) {
+                try ws.points.appendSlice(gpa, &items[j].quad);
+                merged.score = @max(merged.score, items[j].score);
+                j = lines[j].next;
+                if (j == i) break;
+            }
+            try ws.hull.resize(gpa, ws.points.items.len + 1);
+            merged.quad = geometry.minAreaRect(ws.points.items, ws.hull.items).quad;
+        } else if (lines[i].covered) continue;
+        items[kept] = merged;
+        kept += 1;
+    }
+    boxes.shrinkRetainingCapacity(kept);
 }
 
 /// Tile (c, r) starts at (c * step_x, r * step_y) in detector pixels.
@@ -283,26 +383,135 @@ pub fn tileForPage(view_width: u32, view_height: u32, tile_width: u32, tile_heig
     };
 }
 
+fn testBox(tile: u32, x: f32, y: f32) Box {
+    return .{ .tile = tile, .score = 1, .quad = .{
+        .{ .x = x, .y = y },            .{ .x = x + 100, .y = y },
+        .{ .x = x + 100, .y = y + 20 }, .{ .x = x, .y = y + 20 },
+    } };
+}
+
 test "each box keeps its tile when another row merges" {
-    const box = struct {
-        fn make(tile: u32, x: f32, y: f32) Box {
-            return .{ .tile = tile, .score = 1, .quad = .{
-                .{ .x = x, .y = y },            .{ .x = x + 100, .y = y },
-                .{ .x = x + 100, .y = y + 20 }, .{ .x = x, .y = y + 20 },
-            } };
-        }
-    }.make;
-    var storage = [_]Box{ box(0, 500, 10), box(1, 520, 10), box(1, 970, 60), box(2, 1030, 60) };
+    const gpa = std.testing.allocator;
+    var ws: Workspace = .{};
+    defer ws.deinit(gpa);
+    var storage = [_]Box{ testBox(0, 500, 10), testBox(1, 520, 10), testBox(1, 970, 60), testBox(2, 1030, 60) };
     var boxes = std.ArrayList(Box).initBuffer(&storage);
     boxes.items.len = storage.len;
-    mergeAcrossTiles(&boxes);
+    try mergeAcrossTiles(gpa, &ws, &boxes);
     try std.testing.expectEqual(2, boxes.items.len);
     try std.testing.expectApproxEqAbs(@as(f32, 160), geometry.quadSize(boxes.items[1].quad).width, 0.01);
 
-    storage = .{ box(0, 500, 10), box(1, 520, 10), box(2, 1040, 60), box(2, 1130, 60) };
+    storage = .{ testBox(0, 500, 10), testBox(1, 520, 10), testBox(2, 1040, 60), testBox(2, 1130, 60) };
     boxes.items.len = storage.len;
-    mergeAcrossTiles(&boxes);
+    try mergeAcrossTiles(gpa, &ws, &boxes);
     try std.testing.expectEqual(3, boxes.items.len);
+}
+
+fn detection(tile: u32, score: f32, xy: [8]f32) Box {
+    var quad: Quad = undefined;
+    for (&quad, 0..) |*p, i| p.* = .{ .x = xy[2 * i], .y = xy[2 * i + 1] };
+    return .{ .tile = tile, .score = score, .quad = quad };
+}
+
+test "a diagonal watermark stays separate from both ends of a split number" {
+    const gpa = std.testing.allocator;
+    var ws: Workspace = .{};
+    defer ws.deinit(gpa);
+    // Issue #25, two fragments per tile.
+    const digits = [_]Box{
+        detection(6, 0.83, .{ 224, 1118, 424, 1097, 438, 1234, 238, 1255 }),
+        detection(6, 0.81, .{ 384, 1111, 645, 1102, 649, 1241, 389, 1249 }),
+        detection(7, 0.77, .{ 486, 1124, 662, 1089, 689, 1224, 514, 1259 }),
+        detection(7, 0.73, .{ 683, 1124, 948, 1102, 958, 1229, 693, 1251 }),
+    };
+    const watermark = detection(4, 0.9, .{ 672, 1117, 788, 1048, 818, 1099, 702, 1167 });
+    var points = digits[0].quad ++ digits[1].quad ++ digits[2].quad ++ digits[3].quad;
+    var hull: [points.len + 1]Point = undefined;
+    const expected = geometry.minAreaRect(&points, &hull).quad;
+    for ([_]bool{ false, true }) |reverse| {
+        var storage = digits ++ .{watermark};
+        if (reverse) std.mem.reverse(Box, &storage);
+        var boxes = std.ArrayList(Box).initBuffer(&storage);
+        boxes.items.len = storage.len;
+        try mergeAcrossTiles(gpa, &ws, &boxes);
+        try std.testing.expectEqual(2, boxes.items.len);
+        const number = boxes.items[@intFromBool(reverse)];
+        try std.testing.expectEqual(watermark, boxes.items[@intFromBool(!reverse)]);
+        try std.testing.expectEqual(@as(f32, 0.83), number.score);
+        try std.testing.expectEqual(expected, number.quad);
+    }
+}
+
+test "a line can extend two fragments past the tile overlap" {
+    const gpa = std.testing.allocator;
+    var ws: Workspace = .{};
+    defer ws.deinit(gpa);
+    // Issue #25 with the first 192 columns cropped. Only the right end overlaps tile 5.
+    const middle = detection(4, 0.76, .{ 192, 1106, 495, 1092, 502, 1240, 199, 1254 });
+    const left = detection(4, 0.83, .{ 35, 1114, 227, 1097, 239, 1237, 47, 1254 });
+    const end = detection(4, 0.62, .{ 487, 1157, 606, 1112, 641, 1204, 522, 1249 });
+    const mark = detection(4, 0.77, .{ 316, 1264, 463, 1190, 484, 1233, 337, 1307 });
+    const right = detection(5, 0.79, .{ 499, 1120, 758, 1096, 770, 1234, 512, 1257 });
+    var storage = [_]Box{ middle, left, end, mark, right };
+    var boxes = std.ArrayList(Box).initBuffer(&storage);
+    boxes.items.len = storage.len;
+    try mergeAcrossTiles(gpa, &ws, &boxes);
+    try std.testing.expectEqual(2, boxes.items.len);
+    try std.testing.expectEqual(mark, boxes.items[1]);
+    const bounds = geometry.quadBounds(boxes.items[0].quad);
+    try std.testing.expect(bounds.x0 <= 35.01 and bounds.x1 >= 769.99);
+}
+
+test "a tilted row joins across three tiles without picking up a parallel row or crossing column" {
+    const gpa = std.testing.allocator;
+    var ws: Workspace = .{};
+    defer ws.deinit(gpa);
+    var storage = [_]Box{
+        testBox(0, 0, 0), testBox(1, 70, 0), testBox(1, 0, 25), testBox(2, 140, 0), testBox(2, 0, 0),
+    };
+    // Rotate the final box about the centre of the first.
+    storage[4].quad = geometry.transformQuad(geometry.Matrix.affine(0, -1, 60, 1, 0, -40), storage[4].quad);
+    const tilt = geometry.Matrix.affine(0.8, -0.6, 100, 0.6, 0.8, 100);
+    for (&storage) |*box| box.quad = geometry.transformQuad(tilt, box.quad);
+    var boxes = std.ArrayList(Box).initBuffer(&storage);
+    boxes.items.len = storage.len;
+    try mergeAcrossTiles(gpa, &ws, &boxes);
+    try std.testing.expectEqual(3, boxes.items.len);
+    const row = geometry.quadSize(boxes.items[0].quad);
+    try std.testing.expectApproxEqAbs(@as(f32, 240), row.width, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 20), row.height, 0.01);
+}
+
+test "overlap of expanded column edges cannot join separate cells" {
+    const gpa = std.testing.allocator;
+    var ws: Workspace = .{};
+    defer ws.deinit(gpa);
+    // The right column appears in one or both tiles.
+    for ([_]usize{ 3, 4 }) |count| {
+        var storage = [_]Box{ testBox(0, 0, 0), testBox(0, 98, 0), testBox(1, 0, 0), testBox(1, 98, 0) };
+        var boxes = std.ArrayList(Box).initBuffer(&storage);
+        boxes.items.len = count;
+        try mergeAcrossTiles(gpa, &ws, &boxes);
+        try std.testing.expectEqual(2, boxes.items.len);
+        for (boxes.items) |box| try std.testing.expectEqual(100, geometry.quadSize(box.quad).width);
+    }
+}
+
+test "a tall glyph in the overlap belongs to its row, a glyph beyond the row survives" {
+    const gpa = std.testing.allocator;
+    var ws: Workspace = .{};
+    defer ws.deinit(gpa);
+    // A tile can see only the last glyph, as in line-ar.png.
+    const row = testBox(0, 0, 0);
+    var glyph = testBox(1, 0, 0);
+    glyph.quad = geometry.transformQuad(geometry.Matrix.scaleTranslate(0.1, 0.9, 80, 1), glyph.quad);
+    var outside = glyph;
+    outside.quad = geometry.transformQuad(geometry.Matrix.scaleTranslate(1, 1, 25, 0), glyph.quad);
+    var storage = [_]Box{ row, glyph, outside };
+    var boxes = std.ArrayList(Box).initBuffer(&storage);
+    boxes.items.len = storage.len;
+    try mergeAcrossTiles(gpa, &ws, &boxes);
+    try std.testing.expectEqualSlices(Box, &.{ row, outside }, boxes.items);
 }
 
 test "page tiling covers the scaled view" {

@@ -18,8 +18,12 @@ package me.fleey.ppocr
 
 import android.app.Instrumentation
 import android.content.ContextWrapper
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.Rect
 import android.os.Bundle
+import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
@@ -124,6 +128,23 @@ class OcrEngineTest {
     val result = engine.recognize(page, OcrMode.Preview)
     report("preview", result)
     assertEquals(5, result.lines.size)
+  }
+
+  @Test
+  fun preservesRepeatedDigitsWithVerticalMargins() = runBlocking {
+    val source = image("line-long.png").bitmap
+    val number = Rect(1610, 0, 1778, 48) // Eleventh group in line-long.png
+    for (margin in listOf(0, 21, 72)) {
+      val crop = createBitmap(number.width(), number.height() + 2 * margin)
+      val canvas = Canvas(crop)
+      canvas.drawColor(Color.WHITE)
+      canvas.drawBitmap(source, number, Rect(0, margin, crop.width, margin + number.height()), null)
+
+      val line = engine.recognize(OcrImage.Bitmap(crop), OcrMode.SingleLine).lines.single()
+      assertEquals("margin=$margin", "11123456", line.text)
+      assertTrue(line.characters.zipWithNext().all { (a, b) -> a.start < b.start })
+      assertTrue(line.characters.last().end in 0.8f..1f)
+    }
   }
 
   @Test

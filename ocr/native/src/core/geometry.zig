@@ -123,6 +123,15 @@ pub fn quadSize(q: Quad) struct { width: f32, height: f32 } {
     };
 }
 
+/// Order the corners along the reading direction, including top-to-bottom text.
+pub fn orientLine(q: Quad) struct { quad: Quad, width: f32, height: f32, vertical: bool } {
+    const size = quadSize(q);
+    if (size.height >= 1.5 * size.width) {
+        return .{ .quad = .{ q[1], q[2], q[3], q[0] }, .width = size.height, .height = size.width, .vertical = true };
+    }
+    return .{ .quad = q, .width = size.width, .height = size.height, .vertical = false };
+}
+
 pub const Bounds = struct { x0: f32, y0: f32, x1: f32, y1: f32 };
 
 pub fn quadBounds(q: Quad) Bounds {

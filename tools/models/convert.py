@@ -14,7 +14,7 @@
 
 # /// script
 # requires-python = ">=3.13,<3.14"
-# dependencies = ["onnx2tf==2.6.9", "pyyaml==6.0.4"]
+# dependencies = ["onnx2tf==2.6.9", "pyyaml==6.0.5"]
 # ///
 """Convert one upstream PaddleOCR ONNX model from sources.json to an FP32 LiteRT model.
 

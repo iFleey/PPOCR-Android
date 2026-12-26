@@ -69,6 +69,42 @@ pub const View = struct {
         return if (self.quarter_turns % 2 == 0) self.crop.height else self.crop.width;
     }
 
+    /// Estimate equal top and bottom margins on a user-supplied line.
+    pub fn lineMargin(self: View, vertical: bool) u32 {
+        const across_x = vertical != (self.quarter_turns % 2 != 0);
+        const along = if (across_x) self.crop.height else self.crop.width;
+        const across = if (across_x) self.crop.width else self.crop.height;
+        var contrast: [32]u32 = undefined;
+        for (&contrast, 0..) |*range, row| {
+            const v = (2 * row + 1) * across / (2 * contrast.len);
+            var lo: u32 = std.math.maxInt(u32);
+            var hi: u32 = 0;
+            for (0..contrast.len) |col| {
+                const u = (2 * col + 1) * along / (2 * contrast.len);
+                const x = self.crop.x + if (across_x) v else u;
+                const y = self.crop.y + if (across_x) u else v;
+                const luma: u32 = switch (self.image) {
+                    .rgba => |src| blk: {
+                        const rgb = src.pixels[y * src.stride + 4 * x ..];
+                        break :blk @as(u32, rgb[0]) + 2 * @as(u32, rgb[1]) + rgb[2];
+                    },
+                    .yuv420 => |src| src.y[y * src.y_stride + x],
+                };
+                lo = @min(lo, luma);
+                hi = @max(hi, luma);
+            }
+            range.* = (hi - lo) * (hi - lo);
+        }
+
+        // Leave a quarter of the text height on each side for accents and descenders.
+        const half = std.mem.max(u32, &contrast) / 2;
+        var first: usize = 0;
+        while (contrast[first] < half and contrast[contrast.len - 1 - first] < half) first += 1;
+        const band = contrast.len - 2 * first;
+        const keep = band + band / 2;
+        return @intCast((contrast.len -| keep) * across / (2 * contrast.len));
+    }
+
     pub fn toSource(self: View) Matrix {
         const cw: f32 = @floatFromInt(self.crop.width);
         const ch: f32 = @floatFromInt(self.crop.height);
@@ -104,8 +140,10 @@ pub const Normalization = struct {
 };
 
 /// Sample in source coordinates so odd crop origins preserve the chroma phase.
+/// Any remaining columns in each output row are zero in normalized space.
 pub fn sample(view: View, to_view: Matrix, width: usize, height: usize, norm: Normalization, out: []f32) void {
-    std.debug.assert(out.len >= width * height * 3);
+    const stride = @divExact(out.len, height);
+    std.debug.assert(stride >= width * 3);
     const scale, const bias = norm.factors();
     const to_source = view.toSource().compose(to_view);
     const crop = view.crop;
@@ -113,8 +151,8 @@ pub fn sample(view: View, to_view: Matrix, width: usize, height: usize, norm: No
     const top: f32 = @floatFromInt(crop.y);
     const right: f32 = @floatFromInt(crop.x + crop.width);
     const bottom: f32 = @floatFromInt(crop.y + crop.height);
-    var o: usize = 0;
     for (0..height) |ty| {
+        const row = out[ty * stride ..][0..stride];
         const fy: f32 = @as(f32, @floatFromInt(ty)) + 0.5;
         for (0..width) |tx| {
             const p = to_source.apply(@as(f32, @floatFromInt(tx)) + 0.5, fy);
@@ -127,9 +165,9 @@ pub fn sample(view: View, to_view: Matrix, width: usize, height: usize, norm: No
                     .yuv420 => |i| bilinearYuv(i, x, y),
                 };
             }
-            for (0..3) |c| out[o + c] = bgr[c] * scale[c] + bias[c];
-            o += 3;
+            for (0..3) |c| row[tx * 3 + c] = bgr[c] * scale[c] + bias[c];
         }
+        @memset(row[width * 3 ..], 0);
     }
 }
 
@@ -264,12 +302,12 @@ test "view orientation maps corners" {
     try std.testing.expectApproxEqAbs(@as(f32, 0), q.y, 1e-6);
 }
 
-test "sample normalizes BGR" {
-    const pixels = [_]u8{ 255, 0, 0, 255 };
-    const img: Image = .{ .rgba = .{ .pixels = &pixels, .stride = 4, .width = 1, .height = 1 } };
-    var out: [3]f32 = undefined;
-    sample(View.whole(img), Matrix.identity, 1, 1, .{ .mean = .{ 0.5, 0.5, 0.5 }, .std = .{ 0.5, 0.5, 0.5 } }, &out);
-    try std.testing.expectEqualSlices(f32, &.{ -1, -1, 1 }, &out);
+test "sample normalizes BGR and clears the right padding of each reused row" {
+    const pixels = [_]u8{ 255, 0, 0, 255, 0, 0, 255, 255 };
+    const img: Image = .{ .rgba = .{ .pixels = &pixels, .stride = 4, .width = 1, .height = 2 } };
+    var out: [12]f32 = @splat(42);
+    sample(View.whole(img), Matrix.identity, 1, 2, .{ .mean = @splat(0.5), .std = @splat(0.5) }, &out);
+    try std.testing.expectEqualSlices(f32, &.{ -1, -1, 1, 0, 0, 0, 1, -1, -1, 0, 0, 0 }, &out);
 }
 
 test "tile sampling matches the projective sampler at every rotation, mirror and padded edge" {

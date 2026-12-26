@@ -33,6 +33,7 @@ android {
   namespace = "me.fleey.ppocr.sample"
   compileSdk = libs.versions.compileSdk.get().toInt()
   compileSdkMinor = libs.versions.compileSdkMinor.get().toInt()
+  buildToolsVersion = libs.versions.buildTools.get()
 
   defaultConfig {
     minSdk = libs.versions.minSdk.get().toInt()

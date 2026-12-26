@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Handwritten bindings for the LiteRT 2.4 C ABI.
+//! Handwritten bindings for the LiteRT C ABI.
 
 const std = @import("std");
 

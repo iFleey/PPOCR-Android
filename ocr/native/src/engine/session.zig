@@ -146,7 +146,7 @@ pub const Session = struct {
 
         for (self.boxes.items) |box| {
             try self.checkCancelled();
-            try self.readLine(view, box);
+            try self.readLine(view, box, mode);
         }
         geometry.sortReadingOrder(result.Line, self.builder.lines.items, lineQuad);
         const finished = now();
@@ -181,38 +181,39 @@ pub const Session = struct {
                 b.tile = @intCast(t);
             }
         }
-        if (tiling.count() > 1) text_detection.mergeAcrossTiles(&self.boxes);
+        if (tiling.count() > 1) try text_detection.mergeAcrossTiles(self.gpa, &self.detection, &self.boxes);
         return partial;
     }
 
-    fn readLine(self: *Session, view: image.View, box: text_detection.Box) !void {
+    fn readLine(self: *Session, view: image.View, box: text_detection.Box, mode: Mode) !void {
         const r = &self.recognizer;
-        const plan = text_recognition.planLine(box.quad, r.spec.height);
+        const plan = text_recognition.planLine(box.quad, r.spec.height, if (mode == .single_line) view else null);
 
         self.chars.clearRetainingCapacity();
         var begin: u32 = 0;
         while (true) {
-            try self.checkCancelled();
             const width = @min(r.spec.max_width, plan.width - begin);
             const x: f32 = @floatFromInt(begin);
             const transform = if (begin == 0) plan.to_view else plan.to_view.compose(geometry.Matrix.scaleTranslate(1, 1, x, 0));
-            const output = try r.run(self.gpa, view, width, transform);
-            try text_recognition.decode(self.gpa, output.probs, output.steps, r.dictionary.classes(), @floatFromInt(width), x, &self.chars);
+            const probs = try r.run(self.gpa, view, width, transform);
+            try text_recognition.decode(self.gpa, probs, r.steps, r.dictionary.classes(), @floatFromInt(r.width), x, &self.chars);
             if (begin + width == plan.width) break;
             begin += width - text_recognition.segment_overlap;
+            try self.checkCancelled();
         }
         if (self.chars.items.len == 0) return;
+        // The last peak can extend into the padding. Read its end before RTL reordering.
+        const extent = @max(@as(f32, @floatFromInt(plan.width)), self.chars.items[self.chars.items.len - 1].end);
         if (r.spec.text_direction == .rtl) text_recognition.reverseRightToLeft(r.dictionary, self.chars.items);
 
         const b = &self.builder;
         const text_start: u32 = @intCast(b.text.items.len);
         const first_char: u32 = @intCast(b.chars.items.len);
-        const w: f32 = @floatFromInt(plan.width);
         for (self.chars.items) |c| {
             const t = r.dictionary.text(c.class);
             try b.chars.append(self.gpa, .{
-                .begin = c.begin / w,
-                .end = c.end / w,
+                .begin = c.begin / extent,
+                .end = c.end / extent,
                 .text_offset = @as(u32, @intCast(b.text.items.len)) - text_start,
                 .text_size = @intCast(t.len),
             });
@@ -312,10 +313,9 @@ const Recognizer = struct {
     dictionary: text_recognition.Dictionary,
     input: []align(litert.host_alignment) f32 = &.{},
     output: []align(litert.host_alignment) f32 = &.{},
-    width: u32 = 0,
-    steps: usize = 0,
-
-    const Output = struct { probs: []const f32, steps: usize };
+    min_width: u32,
+    width: u32,
+    steps: usize,
 
     fn init(gpa: std.mem.Allocator, env: litert.Environment, source: ModelSource, spec_json: []const u8, dictionary: []const u8, cpu: litert.CpuOptions) !Recognizer {
         const spec = try model_spec.parseRecognizer(gpa, spec_json);
@@ -333,7 +333,8 @@ const Recognizer = struct {
         const in_layout = try compiled.inputLayout(0);
         const d = in_layout.dims();
         if (d.len != 4 or d[1] != spec.height or d[3] != 3) return error.ModelSpecMismatch;
-        try compiled.resizeInput(0, &.{ 1, @intCast(spec.height), 320, 3 });
+        const min_width = @min(text_recognition.reference_width, spec.max_width);
+        try compiled.resizeInput(0, &.{ 1, @intCast(spec.height), min_width, 3 });
         const out = try compiled.outputLayout(true);
         const od = out.dims();
         if (od.len != 3 or od[2] != dict.classes()) return error.DictionaryMismatch;
@@ -344,6 +345,9 @@ const Recognizer = struct {
             .dictionary_bytes = bytes,
             .dictionary_entries = entries,
             .dictionary = dict,
+            .min_width = min_width,
+            .width = min_width,
+            .steps = @intCast(od[1]),
         };
     }
 
@@ -362,8 +366,9 @@ const Recognizer = struct {
         self.output = &.{};
     }
 
-    fn run(self: *Recognizer, gpa: std.mem.Allocator, view: image.View, width: u32, to_view: geometry.Matrix) !Output {
+    fn run(self: *Recognizer, gpa: std.mem.Allocator, view: image.View, content_width: u32, to_view: geometry.Matrix) ![]const f32 {
         const h = self.spec.height;
+        const width = @max(content_width, self.min_width);
         const dims = [_]i32{ 1, @intCast(h), @intCast(width), 3 };
         if (width != self.width) {
             try self.compiled.resizeInput(0, &dims);
@@ -375,14 +380,14 @@ const Recognizer = struct {
         const out_len = self.steps * self.dictionary.classes();
         try grow(gpa, &self.input, in_len);
         try grow(gpa, &self.output, out_len);
-        image.sample(view, to_view, width, h, self.spec.normalization, self.input[0..in_len]);
+        image.sample(view, to_view, content_width, h, self.spec.normalization, self.input[0..in_len]);
         const in_buf = try litert.TensorBuffer.fromHost(litert.Layout.init(&dims), self.input[0..in_len]);
         defer in_buf.deinit();
         const out_dims = [_]i32{ 1, @intCast(self.steps), @intCast(self.dictionary.classes()) };
         const out_buf = try litert.TensorBuffer.fromHost(litert.Layout.init(&out_dims), self.output[0..out_len]);
         defer out_buf.deinit();
         try self.compiled.run(&.{in_buf}, &.{out_buf});
-        return .{ .probs = self.output[0..out_len], .steps = self.steps };
+        return self.output[0..out_len];
     }
 
     // Leave XNN_EXTRA_BYTES readable before a possible allocator guard page.

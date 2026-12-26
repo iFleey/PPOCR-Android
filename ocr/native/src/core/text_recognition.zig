@@ -14,10 +14,12 @@
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const image = @import("image.zig");
 const Matrix = geometry.Matrix;
 const Quad = geometry.Quad;
 
 const min_width = 16;
+pub const reference_width = 320;
 pub const segment_overlap = 96;
 
 pub const LinePlan = struct {
@@ -25,18 +27,20 @@ pub const LinePlan = struct {
     to_view: Matrix,
 };
 
-/// Plans the crop of `quad` at `height` pixels, keeping its aspect ratio. Boxes at least 1.5
-/// times taller than wide are read as vertical text, turned a quarter counter-clockwise.
-pub fn planLine(quad: Quad, height: u32) LinePlan {
-    const size = geometry.quadSize(quad);
-    const vertical = size.height >= 1.5 * size.width;
-    const along = if (vertical) size.height else size.width;
-    const across = @max(if (vertical) size.width else size.height, 1);
+pub fn planLine(quad: Quad, height: u32, whole: ?image.View) LinePlan {
+    var line = geometry.orientLine(quad);
     const h: f32 = @floatFromInt(height);
-    const width: u32 = @max(min_width, @as(u32, @intFromFloat(@ceil(h * along / across))));
-    const w: f32 = @floatFromInt(width);
-    const corners: Quad = if (vertical) .{ quad[1], quad[2], quad[3], quad[0] } else quad;
-    return .{ .width = width, .to_view = geometry.rectToQuad(w, h, corners) };
+    var w = @max(min_width, @ceil(h * line.width / @max(line.height, 1)));
+    const downsampled = if (line.height > h and w < reference_width) whole else null;
+    const margin: f32 = if (downsampled) |view| @floatFromInt(view.lineMargin(line.vertical)) else 0;
+    if (margin > 0) {
+        for (&line.quad, 0..) |*p, i| {
+            const inset = if (i < 2) margin else -margin;
+            if (line.vertical) p.x -= inset else p.y += inset;
+        }
+        w = @ceil(h * line.width / (line.height - 2 * margin));
+    }
+    return .{ .width = @intFromFloat(w), .to_view = geometry.rectToQuad(w, h, line.quad) };
 }
 
 /// Maps CTC classes to text: class 0 is blank, classes 1..n are dictionary entries, and the
@@ -174,18 +178,53 @@ fn keepsOrder(text: []const u8) bool {
 
 test "planLine keeps aspect and turns vertical boxes" {
     const horizontal: Quad = .{ .{ .x = 0, .y = 0 }, .{ .x = 100, .y = 0 }, .{ .x = 100, .y = 20 }, .{ .x = 0, .y = 20 } };
-    const h = planLine(horizontal, 48);
+    const h = planLine(horizontal, 48, null);
     try std.testing.expectEqual(@as(u32, 240), h.width);
     const p = h.to_view.apply(240, 48);
     try std.testing.expectApproxEqAbs(@as(f32, 100), p.x, 1e-3);
 
     const vertical: Quad = .{ .{ .x = 0, .y = 0 }, .{ .x = 20, .y = 0 }, .{ .x = 20, .y = 100 }, .{ .x = 0, .y = 100 } };
-    const v = planLine(vertical, 48);
+    const v = planLine(vertical, 48, null);
     try std.testing.expectEqual(@as(u32, 240), v.width);
     // The crop's top-left is the box's top-right: the column is read top to bottom.
     const start = v.to_view.apply(0, 0);
     try std.testing.expectApproxEqAbs(@as(f32, 20), start.x, 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, 0), start.y, 1e-3);
+}
+
+test "single-line margins follow the crop through rotation and mirroring" {
+    var y: [150 * 100]u8 = @splat(255);
+    for (33..65) |row| @memset(y[row * 150 + 35 ..][0..70], 0);
+    const uv: [75 * 50]u8 = @splat(128);
+    var view: image.View = .{
+        .image = .{ .yuv420 = .{
+            .y = &y,
+            .u = &uv,
+            .v = &uv,
+            .y_stride = 150,
+            .uv_stride = 75,
+            .uv_pixel_stride = 1,
+            .width = 150,
+            .height = 100,
+        } },
+        .crop = .{ .x = 3, .y = 17, .width = 144, .height = 64 },
+    };
+    for (0..8) |i| {
+        view.quarter_turns = @intCast(i % 4);
+        view.mirror = i >= 4;
+        const w: f32 = @floatFromInt(view.width());
+        const h: f32 = @floatFromInt(view.height());
+        const q: Quad = .{ .{ .x = 0, .y = 0 }, .{ .x = w, .y = 0 }, .{ .x = w, .y = h }, .{ .x = 0, .y = h } };
+        const plan = planLine(q, 48, view);
+        try std.testing.expectEqual(144, plan.width);
+        const map = view.toSource().compose(plan.to_view);
+        const a = map.apply(0, 0);
+        const b = map.apply(144, 48);
+        try std.testing.expectEqual(25, @min(a.y, b.y));
+        try std.testing.expectEqual(73, @max(a.y, b.y));
+    }
+    @memset(&y, 255);
+    try std.testing.expectEqual(0, view.lineMargin(true));
 }
 
 test "a shifted CTC peak survives the seam once, adjacent repeated digits survive twice" {
