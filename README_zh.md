@@ -19,7 +19,7 @@
 
 ## 构建
 
-安装 Android SDK Platform 37.2 和 NDK 30.0.16248370，把 `ANDROID_HOME` 指向 SDK 目录。其余工具见 [mise.toml](mise.toml)。
+把 `ANDROID_HOME` 指向 Android SDK 目录。工具版本见[项目配置](gradle/libs.versions.toml)和 [mise.toml](mise.toml)。
 
 ```sh
 mise exec -- ./gradlew prepareAarSample

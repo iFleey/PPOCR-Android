@@ -20,8 +20,8 @@ Screenshots from [v1.0.0](https://github.com/iFleey/PPOCR-Android/releases/tag/v
 
 ## Build
 
-Install Android SDK Platform 37.2 and NDK 30.0.16248370, then set `ANDROID_HOME` to the SDK directory.
-See [mise.toml](mise.toml) for the other tools.
+Set `ANDROID_HOME` to the Android SDK directory.
+See the [version catalog](gradle/libs.versions.toml) and [mise.toml](mise.toml) for tool versions.
 
 ```sh
 mise exec -- ./gradlew prepareAarSample
