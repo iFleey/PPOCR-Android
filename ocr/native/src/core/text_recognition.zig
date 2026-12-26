@@ -18,6 +18,7 @@ const Matrix = geometry.Matrix;
 const Quad = geometry.Quad;
 
 const min_width = 16;
+pub const reference_width = 320;
 pub const segment_overlap = 96;
 
 pub const LinePlan = struct {
