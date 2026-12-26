@@ -181,7 +181,7 @@ pub const Session = struct {
                 b.tile = @intCast(t);
             }
         }
-        if (tiling.count() > 1) text_detection.mergeAcrossTiles(&self.boxes);
+        if (tiling.count() > 1) try text_detection.mergeAcrossTiles(self.gpa, &self.detection, &self.boxes);
         return partial;
     }
 
