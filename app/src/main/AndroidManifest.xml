@@ -57,6 +57,13 @@
         <category android:name="android.intent.category.DEFAULT" />
         <data android:mimeType="image/*" />
       </intent-filter>
+      <intent-filter>
+        <action android:name="me.fleey.ppocr.action.RECOGNIZE" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data
+          android:mimeType="image/*"
+          android:scheme="content" />
+      </intent-filter>
     </activity>
   </application>
 </manifest>
