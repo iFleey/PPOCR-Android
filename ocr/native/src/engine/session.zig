@@ -146,7 +146,7 @@ pub const Session = struct {
 
         for (self.boxes.items) |box| {
             try self.checkCancelled();
-            try self.readLine(view, box);
+            try self.readLine(view, box, mode);
         }
         geometry.sortReadingOrder(result.Line, self.builder.lines.items, lineQuad);
         const finished = now();
@@ -185,9 +185,9 @@ pub const Session = struct {
         return partial;
     }
 
-    fn readLine(self: *Session, view: image.View, box: text_detection.Box) !void {
+    fn readLine(self: *Session, view: image.View, box: text_detection.Box, mode: Mode) !void {
         const r = &self.recognizer;
-        const plan = text_recognition.planLine(box.quad, r.spec.height);
+        const plan = text_recognition.planLine(box.quad, r.spec.height, if (mode == .single_line) view else null);
 
         self.chars.clearRetainingCapacity();
         var begin: u32 = 0;

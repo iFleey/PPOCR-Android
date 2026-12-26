@@ -69,6 +69,42 @@ pub const View = struct {
         return if (self.quarter_turns % 2 == 0) self.crop.height else self.crop.width;
     }
 
+    /// Estimate equal top and bottom margins on a user-supplied line.
+    pub fn lineMargin(self: View, vertical: bool) u32 {
+        const across_x = vertical != (self.quarter_turns % 2 != 0);
+        const along = if (across_x) self.crop.height else self.crop.width;
+        const across = if (across_x) self.crop.width else self.crop.height;
+        var contrast: [32]u32 = undefined;
+        for (&contrast, 0..) |*range, row| {
+            const v = (2 * row + 1) * across / (2 * contrast.len);
+            var lo: u32 = std.math.maxInt(u32);
+            var hi: u32 = 0;
+            for (0..contrast.len) |col| {
+                const u = (2 * col + 1) * along / (2 * contrast.len);
+                const x = self.crop.x + if (across_x) v else u;
+                const y = self.crop.y + if (across_x) u else v;
+                const luma: u32 = switch (self.image) {
+                    .rgba => |src| blk: {
+                        const rgb = src.pixels[y * src.stride + 4 * x ..];
+                        break :blk @as(u32, rgb[0]) + 2 * @as(u32, rgb[1]) + rgb[2];
+                    },
+                    .yuv420 => |src| src.y[y * src.y_stride + x],
+                };
+                lo = @min(lo, luma);
+                hi = @max(hi, luma);
+            }
+            range.* = (hi - lo) * (hi - lo);
+        }
+
+        // Leave a quarter of the text height on each side for accents and descenders.
+        const half = std.mem.max(u32, &contrast) / 2;
+        var first: usize = 0;
+        while (contrast[first] < half and contrast[contrast.len - 1 - first] < half) first += 1;
+        const band = contrast.len - 2 * first;
+        const keep = band + band / 2;
+        return @intCast((contrast.len -| keep) * across / (2 * contrast.len));
+    }
+
     pub fn toSource(self: View) Matrix {
         const cw: f32 = @floatFromInt(self.crop.width);
         const ch: f32 = @floatFromInt(self.crop.height);
