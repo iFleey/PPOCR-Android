@@ -16,6 +16,8 @@
 
 package me.fleey.ppocr.ui.viewer
 
+import android.graphics.ImageDecoder
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
@@ -23,45 +25,43 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.fleey.ppocr.R
 import me.fleey.ppocr.data.EngineRepository
 import me.fleey.ppocr.data.EngineState
 import me.fleey.ppocr.data.GalleryImage
 import me.fleey.ppocr.data.GalleryRepository
-import me.fleey.ppocr.data.Settings
-import me.fleey.ppocr.data.SettingsRepository
 import me.fleey.ppocr.ocr.OcrImage
 import me.fleey.ppocr.ocr.OcrResult
 import me.fleey.ppocr.ui.common.decodeBitmap
 
-data class PageState(
+internal data class PageState(
   val id: String? = null,
   val image: ImageBitmap? = null,
   val result: OcrResult? = null,
-  val noPacks: Boolean = false,
-  val error: String? = null,
+  @StringRes val error: Int? = null,
 )
 
-class ViewerViewModel(
+internal class ViewerViewModel(
   private val gallery: GalleryRepository,
-  private val engines: EngineRepository,
-  settings: SettingsRepository,
+  engines: EngineRepository,
 ) : ViewModel() {
   val images: StateFlow<List<GalleryImage>?> = gallery.images
-  val settings: StateFlow<Settings> = settings.settings.stateIn(viewModelScope, SharingStarted.Eagerly, Settings())
   private val selected = MutableStateFlow<GalleryImage?>(null)
-  private val current = MutableStateFlow(PageState())
-  val page = current.asStateFlow()
+  private val reader = PageReader(engines)
+  val page = reader.page
 
   init {
-    viewModelScope.launch { selected.filterNotNull().collectLatest { load(it) } }
+    viewModelScope.launch {
+      selected.filterNotNull().collectLatest { image ->
+        reader.read(ImageDecoder.createSource(image.file), image.id)
+      }
+    }
   }
 
   fun show(image: GalleryImage) {
@@ -71,31 +71,40 @@ class ViewerViewModel(
   fun delete(image: GalleryImage) {
     viewModelScope.launch { gallery.delete(listOf(image.id)) }
   }
+}
 
-  private suspend fun load(image: GalleryImage) {
-    current.value = PageState(id = image.id)
+internal class PageReader(private val engines: EngineRepository) {
+  private val current = MutableStateFlow(PageState())
+  val page = current.asStateFlow()
+
+  suspend fun read(
+    source: ImageDecoder.Source,
+    id: String? = null,
+    @StringRes unreadable: Int = R.string.viewer_failed,
+  ) {
+    current.value = PageState(id)
     val bitmap = try {
-      withContext(Dispatchers.IO) { decodeBitmap(image.file, MAX_SIDE) }
+      withContext(Dispatchers.IO) { decodeBitmap(source, MAX_SIDE) }
     } catch (e: CancellationException) {
       throw e
-    } catch (e: Exception) {
-      current.value = PageState(id = image.id, error = e.message ?: e.javaClass.simpleName)
+    } catch (_: Exception) {
+      current.value = PageState(id, error = unreadable)
       return
     }
-    val page = PageState(id = image.id, image = bitmap.asImageBitmap())
+    val page = PageState(id, bitmap.asImageBitmap())
     engines.state.collectLatest { engine ->
       current.value = when (engine) {
         EngineState.Loading -> page
-        EngineState.NoPacks -> page.copy(noPacks = true)
-        is EngineState.Failed -> page.copy(error = engine.error.message ?: engine.error.javaClass.simpleName)
+        EngineState.NoPacks -> page.copy(error = R.string.engine_no_packs)
+        is EngineState.Failed -> page.copy(error = R.string.engine_failed)
         is EngineState.Ready -> {
           current.value = page
           try {
             page.copy(result = engines.recognize(OcrImage.Bitmap(bitmap)))
           } catch (e: CancellationException) {
             throw e
-          } catch (e: Exception) {
-            page.copy(error = e.message ?: e.javaClass.simpleName)
+          } catch (_: Exception) {
+            page.copy(error = R.string.viewer_failed)
           }
         }
       }

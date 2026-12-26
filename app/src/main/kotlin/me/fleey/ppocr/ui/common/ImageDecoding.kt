@@ -35,8 +35,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** ImageDecoder applies EXIF orientation. OCR needs CPU-readable pixels. */
-fun decodeBitmap(file: File, maxSide: Int): Bitmap =
-  ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+fun decodeBitmap(source: ImageDecoder.Source, maxSide: Int): Bitmap =
+  ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
     val longest = max(info.size.width, info.size.height)
@@ -58,7 +58,7 @@ fun rememberThumbnail(file: File, cacheOnly: Boolean = false): State<ImageBitmap
     produceState(thumbnails[id]) {
       if (value == null && !cacheOnly) {
         value = runCatching {
-          withContext(Dispatchers.IO) { decodeBitmap(file, sizePx).asImageBitmap() }
+          withContext(Dispatchers.IO) { decodeBitmap(ImageDecoder.createSource(file), sizePx).asImageBitmap() }
         }.getOrNull()?.also { thumbnails.put(id, it) }
       }
     }
