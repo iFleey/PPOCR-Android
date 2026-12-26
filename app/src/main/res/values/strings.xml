@@ -84,6 +84,7 @@
   <string name="viewer_position">%1$d of %2$d</string>
   <string name="viewer_reading">Reading</string>
   <string name="viewer_failed">Couldn’t read this image</string>
+  <string name="share_unreadable">Couldn’t open the image. Share it again.</string>
   <string name="viewer_show_boxes">Show text boxes</string>
   <string name="viewer_hide_boxes">Hide text boxes</string>
   <string name="viewer_delete_title">Delete this image?</string>
