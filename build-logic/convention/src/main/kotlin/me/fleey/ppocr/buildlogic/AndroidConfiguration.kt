@@ -38,6 +38,7 @@ internal fun Project.configureAndroid(android: CommonExtension) {
   val java = JavaVersion.toVersion(libs.version("jvm"))
   android.compileSdk = libs.version("compileSdk").toInt()
   android.compileSdkMinor = libs.version("compileSdkMinor").toInt()
+  android.buildToolsVersion = libs.version("buildTools")
   android.ndkVersion = libs.version("ndk")
   android.defaultConfig.minSdk = libs.version("minSdk").toInt()
   android.defaultConfig.ndk.abiFilters += ABI
