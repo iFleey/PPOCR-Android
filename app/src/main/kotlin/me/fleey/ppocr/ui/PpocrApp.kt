@@ -55,11 +55,16 @@ class AppShellViewModel(settings: SettingsRepository) : ViewModel() {
 }
 
 @Composable
-fun PpocrApp() {
+internal fun AppTheme(content: @Composable (Settings) -> Unit) {
   val shell = appViewModel { AppShellViewModel(it.settingsRepository) }
   val settings by shell.settings.collectAsStateWithLifecycle()
   val current = settings ?: return
-  PpocrTheme(current.themeMode, current.dynamicColor) {
+  PpocrTheme(current.themeMode, current.dynamicColor) { content(current) }
+}
+
+@Composable
+fun PpocrApp() {
+  AppTheme { settings ->
     val backStack = rememberNavBackStack(Route.Main)
     val back: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
     // The window background can differ from the selected theme during a crossfade.
@@ -88,7 +93,7 @@ fun PpocrApp() {
             }
             entry<Route.Viewer>(metadata = NavDisplay.popTransitionSpec { fadeTransition() }) { route ->
               // A swipe and the deletion of the last image may both ask to leave; pop only once.
-              ViewerScreen(route.imageId, onBack = { if (backStack.lastOrNull() == route) back() })
+              ViewerScreen(route.imageId, settings.overlay, onBack = { if (backStack.lastOrNull() == route) back() })
             }
             entry<Route.Languages> { LanguagesScreen(onBack = back) }
             entry<Route.About> { AboutScreen(onBack = back) }

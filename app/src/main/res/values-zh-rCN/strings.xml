@@ -73,7 +73,7 @@
 
   <string name="viewer_position">第 %1$d 张，共 %2$d 张</string>
   <string name="viewer_reading">正在识别</string>
-  <string name="viewer_failed">无法识别这张图片：%1$s</string>
+  <string name="viewer_failed">无法识别这张图片</string>
   <string name="viewer_show_boxes">显示文字框</string>
   <string name="viewer_hide_boxes">隐藏文字框</string>
   <string name="viewer_delete_title">删除这张图片？</string>
